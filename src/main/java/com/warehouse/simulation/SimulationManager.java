@@ -39,6 +39,10 @@ public final class SimulationManager {
         profile.setParameter(Profile.LOCAL_HOST, "localhost");
         profile.setParameter(Profile.GUI, "false");
         container = runtime.createMainContainer(profile);
+        if (container == null) {
+            throw new IllegalStateException(
+                    "Unable to start JADE main container on localhost:1099 (port may already be in use).");
+        }
 
         createAgent("order-agent", "com.warehouse.agents.OrderManagementAgent");
         createAgent("inventory-agent", "com.warehouse.agents.InventoryAgent");

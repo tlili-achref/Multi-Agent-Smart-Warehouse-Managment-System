@@ -22,12 +22,14 @@ import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Separator;
 import javafx.scene.control.Slider;
 import javafx.scene.control.Spinner;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -47,7 +49,7 @@ import java.util.regex.Pattern;
 public class WarehouseApplication extends Application {
     private static final Pattern POSITION_PATTERN =
             Pattern.compile("\\((-?\\d+),(-?\\d+)\\)");
-    private final Canvas canvas = new Canvas(560, 560);
+    private final Canvas canvas = new Canvas(480, 480);
     private final Label status = new Label("Scenario: Basic Order Fulfillment");
     private final Label scenarioDescription = new Label();
     private final ListView<String> communicationLog = new ListView<>();
@@ -98,15 +100,57 @@ public class WarehouseApplication extends Application {
         };
         timer.start();
 
+        ScrollPane scrollPane = new ScrollPane(root);
+        scrollPane.setFitToWidth(true);
+        scrollPane.setFitToHeight(true);
+
         stage.setTitle("Multi-Agent Smart Warehouse");
-        stage.setScene(new Scene(root, 1280, 1050));
+        stage.setResizable(true);
+        stage.setMinWidth(640);
+        stage.setMinHeight(480);
+        stage.setScene(new Scene(scrollPane, 1180, 740));
+        stage.setOnCloseRequest(event -> {
+            try {
+                simulationManager.reset();
+            } catch (Exception ignored) {
+                // Best-effort cleanup on window close.
+            }
+            Platform.exit();
+        });
         stage.show();
+
+        // Auto-start the default scenario so the visualization is immediately active on launch.
+        Platform.runLater(() -> startScenario(
+                ScenarioManager.Scenario.BASIC_ORDER,
+                "Basic Order Fulfillment",
+                3, 5, 100));
     }
 
     private VBox createWarehouseView() {
-        VBox view = new VBox(4, canvas, new Label("Warehouse Legend"), legendGrid);
+        StackPane canvasHolder = new StackPane(canvas);
+        canvasHolder.setMinSize(220, 220);
+        canvasHolder.setPrefSize(480, 480);
+        VBox.setVgrow(canvasHolder, Priority.ALWAYS);
+        canvasHolder.widthProperty().addListener((obs, o, n) -> updateCanvasSize(canvasHolder));
+        canvasHolder.heightProperty().addListener((obs, o, n) -> updateCanvasSize(canvasHolder));
+
+        VBox view = new VBox(4, canvasHolder, new Label("Warehouse Legend"), legendGrid);
         view.setPadding(new Insets(8));
         return view;
+    }
+
+    private void updateCanvasSize(StackPane holder) {
+        double width = holder.getWidth();
+        double height = holder.getHeight();
+        if (width <= 0 || height <= 0) {
+            return;
+        }
+        double size = Math.max(200, Math.min(width, height));
+        if (Math.abs(canvas.getWidth() - size) > 1 || Math.abs(canvas.getHeight() - size) > 1) {
+            canvas.setWidth(size);
+            canvas.setHeight(size);
+            render();
+        }
     }
 
     private VBox createControls() {
@@ -137,8 +181,10 @@ public class WarehouseApplication extends Application {
 
         Spinner<Integer> robotCount = new Spinner<>(1, 6, 3);
         robotCount.setEditable(true);
+        robotCount.setPrefWidth(70);
         Spinner<Integer> orderCount = new Spinner<>(1, 20, 5);
         orderCount.setEditable(true);
+        orderCount.setPrefWidth(75);
         Slider speed = new Slider(25, 200, 100);
         speed.setShowTickLabels(true);
         speed.setShowTickMarks(true);
@@ -165,41 +211,26 @@ public class WarehouseApplication extends Application {
         Button pause = new Button("Pause");
         Button reset = new Button("Reset");
         start.setOnAction(event -> {
-            if ("PAUSED".equals(SimulationEventBus.getStatus())) {
-                simulationManager.resume();
-                status.setText("Simulation: RUNNING");
-                return;
-            }
+            robotCount.increment(0);
+            orderCount.increment(0);
+            pause.setText("Pause");
             ScenarioOption selected = scenario.getValue();
-            status.setText("Starting: " + selected.name);
-            currentWarehouse = new ScenarioManager().createScenario(selected.scenario);
-            selectedRobotId = null;
-            communicationLog.getItems().clear();
-            configuredRobotCount = robotCount.getValue();
-            refreshLegend(configuredRobotCount);
-            int robots = robotCount.getValue();
-            int orders = orderCount.getValue();
-            int speedPercent = (int) speed.getValue();
-            Thread startThread = new Thread(() -> {
-                try {
-                    simulationManager.start(selected.scenario, robots, orders, speedPercent);
-                    Platform.runLater(() -> currentWarehouse = simulationManager.getWarehouse());
-                } catch (Exception exception) {
-                    Platform.runLater(() -> {
-                        status.setText("Simulation failed to start");
-                        communicationLog.getItems().add(
-                                "[SYSTEM] ERROR: " + exception.getMessage());
-                    });
-                }
-            }, "warehouse-scenario-start");
-            startThread.setDaemon(true);
-            startThread.start();
+            startScenario(selected.scenario, selected.name,
+                    robotCount.getValue(), orderCount.getValue(), (int) speed.getValue());
         });
         pause.setOnAction(event -> {
-            simulationManager.pause();
-            status.setText("Simulation: PAUSED (Start Scenario resumes)");
+            if ("PAUSED".equals(SimulationEventBus.getStatus())) {
+                simulationManager.resume();
+                pause.setText("Pause");
+                status.setText("Simulation: RUNNING");
+            } else {
+                simulationManager.pause();
+                pause.setText("Resume");
+                status.setText("Simulation: PAUSED");
+            }
         });
         reset.setOnAction(event -> {
+            pause.setText("Pause");
             Thread resetThread = new Thread(() -> {
                 try {
                     simulationManager.reset();
@@ -221,7 +252,7 @@ public class WarehouseApplication extends Application {
             resetThread.start();
         });
 
-        HBox controls = new HBox(8,
+        FlowPane controls = new FlowPane(8, 6,
                 new Label("Scenario:"), scenario,
                 new Label("Robots:"), robotCount,
                 new Label("Orders/Tasks:"), orderCount,
@@ -230,9 +261,36 @@ public class WarehouseApplication extends Application {
         controls.setAlignment(Pos.CENTER_LEFT);
         controls.setPadding(new Insets(6));
         VBox bottom = new VBox(4, scenarioDescription, controls, communicationLog);
-        communicationLog.setPrefHeight(140);
+        communicationLog.setPrefHeight(110);
         bottom.setPadding(new Insets(8));
         return bottom;
+    }
+
+    private void startScenario(ScenarioManager.Scenario selectedScenario,
+                               String scenarioName,
+                               int robots,
+                               int orders,
+                               int speedPercent) {
+        status.setText("Starting: " + scenarioName);
+        currentWarehouse = new ScenarioManager().createScenario(selectedScenario);
+        selectedRobotId = null;
+        communicationLog.getItems().clear();
+        configuredRobotCount = robots;
+        refreshLegend(configuredRobotCount);
+        Thread startThread = new Thread(() -> {
+            try {
+                simulationManager.start(selectedScenario, robots, orders, speedPercent);
+                Platform.runLater(() -> currentWarehouse = simulationManager.getWarehouse());
+            } catch (Exception exception) {
+                Platform.runLater(() -> {
+                    status.setText("Simulation failed to start");
+                    communicationLog.getItems().add(
+                            "[SYSTEM] ERROR: " + exception.getMessage());
+                });
+            }
+        }, "warehouse-scenario-start");
+        startThread.setDaemon(true);
+        startThread.start();
     }
 
     private void updateScenarioDescription(ScenarioOption option, int robots, int tasks) {
@@ -248,10 +306,12 @@ public class WarehouseApplication extends Application {
                 "Average completion time", "Robot utilization", "Negotiations",
                 "Detected conflicts", "Resolved deadlocks"
         };
-        VBox box = new VBox(5, new Label("Dashboard"));
+        GridPane metricsGrid = new GridPane();
+        metricsGrid.setHgap(12);
+        metricsGrid.setVgap(4);
         for (int i = 0; i < names.length; i++) {
             dashboardLabels[i] = new Label(names[i] + ": 0");
-            box.getChildren().add(dashboardLabels[i]);
+            metricsGrid.add(dashboardLabels[i], i % 2, i / 2);
         }
 
         TableColumn<AgentRow, String> agent = new TableColumn<>("Agent");
@@ -265,14 +325,17 @@ public class WarehouseApplication extends Application {
         agentTable.getColumns().setAll(agent, type, state, activity);
         agentTable.setItems(agentRows);
         agentTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
-        agentTable.setPrefWidth(390);
+        agentTable.setPrefWidth(410);
+        agentTable.setMinHeight(180);
         agentTable.setPrefHeight(260);
+        VBox.setVgrow(agentTable, Priority.ALWAYS);
 
-        box.getChildren().addAll(new Separator(),
-                new Label("Agent Monitor"), agentTable,
+        robotDetails.setWrapText(true);
+        VBox box = new VBox(6, new Label("Dashboard"), metricsGrid,
+                new Separator(), new Label("Agent Monitor"), agentTable,
                 new Separator(), robotDetails);
         box.setPadding(new Insets(8));
-        box.setPrefWidth(410);
+        box.setPrefWidth(430);
         return box;
     }
 
